@@ -899,7 +899,7 @@ function renderSats() {
     return `<li class="${s.id === st.sel ? 'on' : ''}" data-id="${esc(s.id)}"><button class="pick" data-a="pick"><i class="sw" style="background:${s.color}"></i><span class="nm">${esc(s.name)}</span><span class="meta${s.kind !== 'eph' && Math.abs(age) > 7 ? ' warn' : ''}">${s.norad ? esc(s.norad) + ' · ' : ''}${s.cls}${alt} · ${info}</span></button><button class="ico" data-a="eye" aria-pressed="${s.show}" aria-label="${s.show ? 'Hide' : 'Show'} ${esc(s.name)}" title="${s.show ? 'Hide' : 'Show'}">${EYE}</button><button class="ico" data-a="del" aria-label="Remove ${esc(s.name)}" title="Remove">${XI}</button></li>`;
   }).join('') || '<li class="empty">No satellites. Add one from the Data tab.</li>';
   const tl = st.sats.filter(x => x.kind !== 'eph');
-  $('tlesrc').textContent = tl.length ? `Orbital elements dated ${fDay(Math.min(...tl.map(x => x.epoch)))} – ${fDay(Math.max(...tl.map(x => x.epoch)))}${tleFile ? ', read from data/tles.txt on the server' : ''}. Accuracy drops after about a week; paste newer TLEs under Data & API at any time.` : '';
+  $('tlesrc').textContent = tl.length ? `Orbital elements dated ${fDay(Math.min(...tl.map(x => x.epoch)))} – ${fDay(Math.max(...tl.map(x => x.epoch)))}${tleSource && tleSource.kind === 'celestrak' ? `, checked against CelesTrak at ${fHM(tleSource.t)} (refreshes every 2 hours)` : tleSource ? ', read from data/tles.txt on the server' : ''}. Accuracy drops after about a week; you can also paste newer TLEs under Data & API.` : '';
   const s = selSat(), d = $('tledet');
   if (!s) { d.innerHTML = ''; return; }
   const body = s.kind === 'tle' ? `<pre>${esc(s.name)}\n${esc(s.tle[0])}\n${esc(s.tle[1])}</pre>` : s.kind === 'omm' ? `<pre>${esc(JSON.stringify(s.omm, null, 1))}</pre>` : `<p>Imported coordinates, ${s.eph.t.length} points from ${esc(isoZ(s.eph.t[0]))} to ${esc(isoZ(s.eph.t[s.eph.t.length-1]))}.</p>`;
@@ -1169,20 +1169,38 @@ async function loadLand() {
   } catch (e) { note.textContent = 'Coastlines did not load; orbits and passes still work.'; }
 }
 
-let tleFile = null;
+let tleSource = null;
+function applyTleText(text, fresh, kind, t) {
+  const L = String(text).split(/\r?\n/).map(l => l.replace(/\s+$/, '')).filter(l => l.trim()), got = [];
+  for (let i = 0; i < L.length; i++) { const a = L[i].trim(), b = (L[i + 1] || '').trim(); if (!a.startsWith('1 ') || !b.startsWith('2 ')) continue; const prev = i ? L[i - 1].trim() : ''; try { got.push(satFromTLE(prev && !/^[12] /.test(prev) ? prev.replace(/^0 /, '') : '', a, b)); } catch (e) {} i++; }
+  if (!got.length) return 0;
+  tleSource = {kind, t};
+  let changed = 0;
+  for (const g of got) { const i = st.sats.findIndex(x => x.id === g.id);
+    if (i >= 0) { const o = st.sats[i]; if (o.kind !== 'eph' && g.epoch > o.epoch + 1000) { Object.assign(g, {color:o.color, show:o.show, name:o.name}); st.sats[i] = g; changed++; } }
+    else if (fresh) { g.color = null; finishSat(g); st.sats.push(g); changed++; } }
+  if (changed) refreshAll(); else renderSats();
+  return changed;
+}
 async function loadTleFile(fresh) {
-  try {
-    const r = await fetch('data/tles.txt', {cache:'no-cache'}); if (!r.ok) return;
-    const L = (await r.text()).split(/\r?\n/).map(l => l.replace(/\s+$/, '')).filter(l => l.trim()), got = [];
-    for (let i = 0; i < L.length; i++) { const a = L[i].trim(), b = (L[i + 1] || '').trim(); if (!a.startsWith('1 ') || !b.startsWith('2 ')) continue; const prev = i ? L[i - 1].trim() : ''; try { got.push(satFromTLE(prev && !/^[12] /.test(prev) ? prev.replace(/^0 /, '') : '', a, b)); } catch (e) {} i++; }
-    if (!got.length) return;
-    tleFile = {n:got.length, newest:Math.max(...got.map(x => x.epoch))};
-    let changed = 0;
-    for (const g of got) { const i = st.sats.findIndex(x => x.id === g.id);
-      if (i >= 0) { const o = st.sats[i]; if (o.kind !== 'eph' && g.epoch > o.epoch + 1000) { Object.assign(g, {color:o.color, show:o.show, name:o.name}); st.sats[i] = g; changed++; } }
-      else if (fresh) { g.color = null; finishSat(g); st.sats.push(g); changed++; } }
-    if (changed) refreshAll(); else renderSats();
-  } catch (e) {}
+  try { const r = await fetch('data/tles.txt', {cache:'no-cache'}); if (r.ok) applyTleText(await r.text(), fresh, 'file', Date.now()); } catch (e) {}
+}
+/* Fresh elements straight from CelesTrak, at most every 2 hours per browser (their guideline).
+   Skipped inside Claude, whose sandbox blocks outside requests. */
+const LIVE_KEY = 'hz-space-celestrak', LIVE_EVERY = 2*3600e3;
+async function refreshLive() {
+  if (window.claude || window.self !== window.top) return;
+  const ids = [...new Set(st.sats.filter(s => s.kind !== 'eph' && /^\d{1,9}$/.test(s.norad || '')).map(s => s.norad))];
+  if (!ids.length) return;
+  let cache = null; try { cache = JSON.parse(localStorage.getItem(LIVE_KEY)); } catch (e) {}
+  if (cache && Date.now() - cache.t < LIVE_EVERY && Array.isArray(cache.ids) && ids.every(id => cache.ids.includes(id))) { applyTleText(cache.text || '', false, 'celestrak', cache.t); return; }
+  const parts = [];
+  for (const id of ids) {
+    try { const r = await fetch(`https://celestrak.org/NORAD/elements/gp.php?CATNR=${id}&FORMAT=TLE`); if (!r.ok) continue; const t = (await r.text()).replace(/\r/g, '').trim(); if (/^1 /m.test(t) && /^2 /m.test(t)) parts.push(t); } catch (e) {}
+  }
+  const t = Date.now(), text = parts.join('\n');
+  try { localStorage.setItem(LIVE_KEY, JSON.stringify({t, ids, text})); } catch (e) {}
+  if (parts.length) applyTleText(text, false, 'celestrak', t);
 }
 
 /* ---------- console API ---------- */
@@ -1217,7 +1235,7 @@ function start(hot) {
   $('sc-sat').setAttribute('aria-pressed', String(st.scope !== 'all')); $('sc-all').setAttribute('aria-pressed', String(st.scope === 'all'));
   renderSats(); renderStations(); renderChips(); syncCtl();
   centerWindow(clock.t);
-  loadLand(); loadTleFile(!(saved && saved.v === 1));
+  loadLand(); loadTleFile(!(saved && saved.v === 1)).then(refreshLive);
   (async () => { try { dl = await window.claude?.use?.('downloads'); } catch (e) { dl = null; } })();
   window.claude?.hot?.snapshot?.(() => persistObj());
   requestAnimationFrame(t => { lastF = t; frame(t); });

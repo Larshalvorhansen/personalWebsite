@@ -25,15 +25,19 @@ Any web server that serves static files works. Open it over `http(s)://`, not as
 
 ## Keeping orbital elements fresh
 
-Positions come from TLEs, and their accuracy drops after about a week. On every load the page reads `data/tles.txt` and switches to any elements newer than the ones it has.
+Positions come from TLEs, and their accuracy drops after about a week. The page refreshes them by itself, with no setup:
 
-On a server with cron, schedule the refresh script:
+1. On load it reads `data/tles.txt`, the copy that ships with the site.
+2. It then asks CelesTrak for each tracked satellite (one request per satellite, about 2 seconds for eight). It switches to any elements newer than the ones it has.
+3. The CelesTrak result is kept in the visitor's browser for 2 hours, so reloads make no new requests. That follows CelesTrak's request not to fetch the same data more often than every two hours.
+
+If CelesTrak can't be reached, the page carries on with what it has.
+
+`update_tles.sh` is optional. Use it if you want the shipped `data/tles.txt` itself kept current, for example from cron on a server you run:
 
 ```
 17 */6 * * *  /var/www/html/space/update_tles.sh
 ```
-
-It needs `curl`, and write access to `data/`. CelesTrak updates about every two hours and asks clients not to fetch more often than that.
 
 On NixOS, a systemd timer does the same job:
 
@@ -49,9 +53,7 @@ systemd.timers.space-tles = {
 };
 ```
 
-On static hosts without cron (Netlify, GitHub Pages), run the script locally and redeploy, or run it from a scheduled CI job.
-
-To change the default satellites, edit `CATNRS` in `update_tles.sh` and run it once. Satellites in the file that the page doesn't already track appear for first-time visitors.
+To change the default satellites, edit `CATNRS` in `update_tles.sh` and run it once. Satellites in the file that the page doesn't already track appear for first-time visitors, and the page then keeps them fresh from CelesTrak.
 
 ## Notes
 

@@ -1,5 +1,6 @@
 #!/bin/sh
 # Refresh data/tles.txt from CelesTrak for the satellites the page tracks.
+# Optional: the page also fetches fresh elements from CelesTrak itself. Use this to keep the shipped copy current.
 # Run it from cron every few hours, for example:
 #   17 */6 * * *  /var/www/html/space/update_tles.sh
 # CelesTrak updates about every two hours and asks clients not to fetch
